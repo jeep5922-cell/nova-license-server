@@ -8,13 +8,27 @@ import datetime
 import os
 from urllib.parse import urlparse
 
-# Railway는 PORT 환경변수를 자동으로 지정함. 없으면 로컬 기본값 5000 사용
+# PORT 환경변수 (Render, Railway 등)
 PORT = int(os.environ.get("PORT", 5000))
-# DB 파일 경로 (Railway의 경우 /tmp에 저장)
+# SQLite DB 파일 경로
 DB_FILE = os.environ.get("DB_PATH", "licenses.db")
+# PostgreSQL 연결용 DATABASE_URL (클라우드 DB 연동)
+DATABASE_URL = os.environ.get("DATABASE_URL")
+
+def get_db_connection():
+    if DATABASE_URL:
+        import psycopg2
+        url = DATABASE_URL
+        if url.startswith("postgres://"):
+            url = url.replace("postgres://", "postgresql://", 1)
+        return psycopg2.connect(url)
+    else:
+        return sqlite3.connect(DB_FILE)
+
+Q = "%s" if DATABASE_URL else "?"
 
 def init_db():
-    conn = sqlite3.connect(DB_FILE)
+    conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS licenses (
@@ -34,13 +48,14 @@ def init_db():
     ]
     for key, ktype in test_keys:
         try:
+            conn.commit()
             cursor.execute(
-                "INSERT INTO licenses (key, type, created_at) VALUES (?, ?, ?)",
+                f"INSERT INTO licenses (key, type, created_at) VALUES ({Q}, {Q}, {Q})",
                 (key, ktype, datetime.datetime.now().isoformat())
             )
-        except sqlite3.IntegrityError:
-            pass # 이미 존재함
-    conn.commit()
+            conn.commit()
+        except Exception:
+            conn.rollback()
     conn.close()
 
 def generate_random_key():
@@ -74,7 +89,7 @@ class LicenseRequestHandler(http.server.BaseHTTPRequestHandler):
 
         # 전체 라이선스 조회 API
         elif parsed_path.path == "/api/admin/keys":
-            conn = sqlite3.connect(DB_FILE)
+            conn = get_db_connection()
             cursor = conn.cursor()
             cursor.execute("SELECT key, type, registered_hwid, expires_at, created_at FROM licenses ORDER BY created_at DESC")
             rows = cursor.fetchall()
@@ -118,9 +133,9 @@ class LicenseRequestHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json_response(400, {"status": "error", "message": "라이선스 키와 HWID를 모두 제공해야 합니다."})
                 return
 
-            conn = sqlite3.connect(DB_FILE)
+            conn = get_db_connection()
             cursor = conn.cursor()
-            cursor.execute("SELECT type, registered_hwid, expires_at FROM licenses WHERE key = ?", (key,))
+            cursor.execute(f"SELECT type, registered_hwid, expires_at FROM licenses WHERE key = {Q}", (key,))
             row = cursor.fetchone()
 
             if not row:
@@ -145,7 +160,7 @@ class LicenseRequestHandler(http.server.BaseHTTPRequestHandler):
                     expires_at_str = None # 만료 없음
 
                 cursor.execute(
-                    "UPDATE licenses SET registered_hwid = ?, expires_at = ? WHERE key = ?",
+                    f"UPDATE licenses SET registered_hwid = {Q}, expires_at = {Q} WHERE key = {Q}",
                     (hwid, expires_at_str, key)
                 )
                 conn.commit()
@@ -197,7 +212,7 @@ class LicenseRequestHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json_response(400, {"status": "error", "message": "잘못된 라이선스 종류입니다."})
                 return
 
-            conn = sqlite3.connect(DB_FILE)
+            conn = get_db_connection()
             cursor = conn.cursor()
             generated_keys = []
             now_str = datetime.datetime.now().isoformat()
@@ -205,7 +220,7 @@ class LicenseRequestHandler(http.server.BaseHTTPRequestHandler):
             for _ in range(count):
                 new_key = generate_random_key()
                 cursor.execute(
-                    "INSERT INTO licenses (key, type, created_at) VALUES (?, ?, ?)",
+                    f"INSERT INTO licenses (key, type, created_at) VALUES ({Q}, {Q}, {Q})",
                     (new_key, ktype, now_str)
                 )
                 generated_keys.append(new_key)
@@ -228,9 +243,9 @@ class LicenseRequestHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json_response(400, {"status": "error", "message": "라이선스 키가 필요합니다."})
                 return
 
-            conn = sqlite3.connect(DB_FILE)
+            conn = get_db_connection()
             cursor = conn.cursor()
-            cursor.execute("SELECT type FROM licenses WHERE key = ?", (key,))
+            cursor.execute(f"SELECT type FROM licenses WHERE key = {Q}", (key,))
             row = cursor.fetchone()
 
             if not row:
@@ -247,7 +262,7 @@ class LicenseRequestHandler(http.server.BaseHTTPRequestHandler):
                 })
                 return
 
-            cursor.execute("UPDATE licenses SET registered_hwid = NULL, expires_at = NULL WHERE key = ?", (key,))
+            cursor.execute(f"UPDATE licenses SET registered_hwid = NULL, expires_at = NULL WHERE key = {Q}", (key,))
             conn.commit()
             conn.close()
 
